@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMS classifier · Model explorer</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f4;color:#182f36;font:16px/1.5 system-ui,sans-serif}
+main{max-width:1080px;margin:auto;padding:clamp(16px,4vw,56px)}
+h1,h2,p{margin:0}h1{font-size:clamp(2rem,5vw,3.3rem);letter-spacing:-.045em;line-height:1.1;margin-bottom:12px}
+h2{font-size:1.18rem;margin-bottom:12px}p,small{color:#51646a}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:22px;margin:28px 0}
+section{min-width:0;background:white;border:1px solid #dce3df;padding:clamp(16px,3vw,30px);border-radius:16px}
+textarea{display:block;width:100%;border:1px solid #a2b6b2;resize:vertical;border-radius:8px;padding:14px;font:inherit;color:inherit}
+button{border:1px solid #b6cac7;border-radius:20px;background:white;color:#125a55;font:600 14px system-ui,sans-serif;padding:8px 13px;cursor:pointer}
+button:hover{background:#eaf5f2}.samples{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0 24px}
+output,strong{font-variant-numeric:tabular-nums}#score{display:block;font-size:1.5rem;font-weight:700}
+#tokens{padding:0;list-style:none}li{display:grid;grid-template-columns:minmax(0,1fr) 1.2fr 58px;align-items:center;gap:8px;margin:9px 0}
+li span{overflow-wrap:anywhere}li b{text-align:right;font-size:.88rem}li i{height:8px;border-radius:5px}
+input{width:100%;accent-color:#105e57;cursor:pointer;margin:20px 0}
+.metrics{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin:18px 0}
+.metrics div{background:#e6f3ef;padding:14px;border-radius:10px;font-size:.9rem}
+.metrics .error{background:#fff0e7}strong{font-size:1.65rem;display:block}
+#summary{font-weight:600;color:#244346;margin-bottom:12px}footer{font-size:.9rem;color:#51646a}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+</style>
+<main>
+  <h1>What makes a message look like spam?</h1>
+  <p>Try a message, inspect the words behind the score, then change the cutoff to see which mistakes become more common.</p>
+  <div class="grid">
+    <section>
+      <h2><label for="message">Test a message</label></h2>
+      <textarea id="message" rows="4" maxlength="2000" spellcheck="false" autocomplete="off">Congratulations! You have won a free prize. Claim now.</textarea>
+      <div class="samples">
+        <button data-example="See you at the library after class.">Classmate</button>
+        <button data-example="Congratulations! You have won a free prize. Claim now.">Prize offer</button>
+        <button data-example="Are you free to call me after dinner?">Ambiguous</button>
+        <button data-example="">Clear</button>
+      </div>
+      <output id="score" aria-live="polite"></output>
+      <p id="note"></p>
+      <ul id="tokens"></ul>
+      <small id="detail"></small>
+    </section>
+    <section>
+      <h2>How strict should the filter be?</h2>
+      <label for="cutoff">Flag a message at a spam score of <b id="threshold">50%</b> or above.</label>
+      <input type="range" id="cutoff" min="1" max="99" step="1" value="50">
+      <button id="reset">Reset to 50%</button>
+      <div class="metrics">
+        <div><strong id="tn"></strong>Genuine delivered</div>
+        <div class="error"><strong id="fp"></strong>Genuine flagged</div>
+        <div class="error"><strong id="fn"></strong>Spam missed</div>
+        <div><strong id="tp"></strong>Spam caught</div>
+      </div>
+      <p id="summary" aria-live="polite"></p>
+      <p id="holdout"></p>
+    </section>
+  </div>
+  <footer>Multinomial Naive Bayes · UCI SMS Spam Collection. This page scores messages locally. The model can be confidently wrong. Avoid pasting private messages.</footer>
+</main>
+<script>
+const model = /* MODEL_DATA */ null;
+const $ = id => document.getElementById(id);
+function predict(cutoff) {
+  const message = $('message').value.trim();
+  // Mirror CountVectorizer's default Unicode word pattern and lowercase input.
+  const words = message.toLowerCase().match(/[\p{L}\p{N}_]{2,}/gu) || [];
+  const counts = new Map();
+  for (const term of words) {
+    if (Object.hasOwn(model.terms, term)) counts.set(term, (counts.get(term) || 0) + 1);
+  }
+  const effects = [...counts].map(([term, count]) => ({term, count, value: count * model.terms[term]}));
+  effects.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
+  const logOdds = effects.reduce((sum, item) => sum + item.value, model.bias);
+  const score = 1 / (1 + Math.exp(-logOdds));
+  $('tokens').replaceChildren();
+  $('detail').textContent = '';
+  const display = score > .9999 ? '>99.99' : score < .0001 ? '<0.01' : (score * 100).toFixed(2);
+  $('score').textContent = !message ? 'Enter a message' : !effects.length ? 'No recognised words' :
+    (score >= cutoff ? 'Flagged' : 'Delivered') + ' · ' + display + '% spam score';
+  $('note').textContent = !message ? '' : !effects.length ? 'Only the training prior is available. Try a longer example.' :
+    'Positive values favour spam. Negative values favour genuine messages.';
+  if (!effects.length) return;
+  for (const item of effects.slice(0, 6)) {
+    const row = document.createElement('li');
+    const name = document.createElement('span');
+    name.textContent = item.term + (item.count > 1 ? ' × ' + item.count : '');
+    const bar = document.createElement('i');
+    bar.style.width = 100 * Math.abs(item.value) / (Math.abs(effects[0].value) || 1) + '%';
+    bar.style.background = item.value > 0 ? '#bc4e28' : '#18736c';
+    const value = document.createElement('b');
+    value.textContent = (item.value > 0 ? '+' : '') + item.value.toFixed(2);
+    row.append(name, bar, value);
+    $('tokens').append(row);
+  }
+  $('detail').textContent = 'Showing ' + Math.min(effects.length, 6) + ' of ' + effects.length +
+    ' distinct known terms. The starting log odds (' + model.bias.toFixed(2) + ') plus all word contributions give ' + logOdds.toFixed(2) + '.';
+}
+function percent(n, d) { return d ? (100 * n / d).toFixed(2) + '%' : 'undefined'; }
+function update() {
+  const cutoff = Number($('cutoff').value) / 100;
+  $('threshold').textContent = $('cutoff').value + '%';
+  const cells = {tn:0, fp:0, fn:0, tp:0};
+  for (const [score, actual] of model.holdout) {
+    const flagged = score >= cutoff;
+    cells[actual ? (flagged ? 'tp' : 'fn') : (flagged ? 'fp' : 'tn')]++;
+  }
+  for (const [key, value] of Object.entries(cells)) $(key).textContent = value;
+  const {tp, fp, fn} = cells;
+  $('summary').textContent = 'Precision ' + percent(tp, tp + fp) + ' · Recall ' + percent(tp, tp + fn);
+  $('holdout').textContent = 'Based on ' + model.holdout.length.toLocaleString('en-US') +
+    ' held-out messages. This is a teaching aid. Tuning the cutoff here would require fresh data for a fair final evaluation.';
+  predict(cutoff);
+}
+if (model) {
+  $('message').oninput = () => predict(Number($('cutoff').value) / 100);
+  $('cutoff').oninput = update;
+  $('reset').onclick = () => { $('cutoff').value = 50; update(); };
+  for (const button of document.querySelectorAll('[data-example]')) {
+    button.onclick = () => { $('message').value = button.dataset.example; update(); $('message').focus(); };
+  }
+  update();
+} else {
+  $('score').textContent = 'Run python build_demo.py and open sms-explorer.html.';
+}
+</script>
+</html>
